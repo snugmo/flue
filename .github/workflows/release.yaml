@@ -23,7 +23,13 @@
 #     CycloneDX SBOM) and a SLSA build-provenance attestation, so
 #     `gh attestation verify` works on a downloaded binary: SBOM
 #     attestations bind the binary's sha256 to a named component list,
-#     provenance binds it to this workflow's build at the pushed ref.
+#     provenance binds it to this workflow's build at the pushed ref;
+#   - the binary SBOM (flue-sbom.cdx.json) is also published as a
+#     release asset and covered by SHA256SUMS, so a consumer can read
+#     the component list without `gh attestation` or registry access.
+#     (The per-arch image SBOMs stay in the registry/attestation store
+#     — they describe the pushed image layers, not the standalone
+#     binary.)
 #
 # The brokers are signed before the image is built, and each
 # platform's image is built with that platform's signed bundle in its
@@ -577,16 +583,23 @@ jobs:
             flue_*
             !*.sigstore.json
           sbom-path: ${{ github.workspace }}/flue-sbom.cdx.json
-      # After signing and attesting, so the sums cover the bundles as
-      # well.
+      # After signing and attesting, so the sums cover the bundles and
+      # the SBOM as well. The SBOM is published as a release asset
+      # (flue-sbom.cdx.json) so a consumer can read the component list
+      # without `gh attestation` or registry access; the image SBOMs
+      # stay in the registry/attestation store where they belong (they
+      # describe the pushed image layers, not the standalone binary).
       - name: Generate SHA256SUMS
-        run: sha256sum flue_* > SHA256SUMS
+        run: sha256sum flue_* flue-sbom.cdx.json > SHA256SUMS
       - name: Publish release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
         with:
-          # flue_* covers the binaries and their .sigstore.json bundles.
+          # flue_* covers the binaries and their .sigstore.json bundles;
+          # the SBOM is listed explicitly so it is not swept into the
+          # binary glob (flue-sbom.cdx.json does not match flue_*).
           files: |
             flue_*
+            flue-sbom.cdx.json
             SHA256SUMS
           # The body is the tag's curated notes when the tag is
           # annotated; with a lightweight tag (no notes file written)
