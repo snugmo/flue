@@ -91,7 +91,14 @@ COPY cmd/ cmd/
 # embedded in flue as the broker's sigstore bundle) — so the
 # attested and signed broker is provably the one injected into
 # flue at build time.
-RUN set -eu; CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -ldflags="-s -w -X main.version=${VERSION}" -o flue-broker ./cmd/flue-broker
+#
+# -trimpath -buildvcs=false make the build reproducible: the bytes
+# depend only on the source and the stamped VERSION, not on the
+# build host's absolute paths or the git state (vcs.revision/time/
+# modified would otherwise vary per checkout, and a dirty tree would
+# stamp +dirty). Both go build lines below use the same flags, so
+# the exported/signed broker and the embedded one stay byte-identical.
+RUN set -eu; CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o flue-broker ./cmd/flue-broker
 
 # One FROM scratch image with the target platform's single broker
 # binary (mode 0755, as the go build left it). In a buildx
@@ -137,7 +144,7 @@ COPY --from=flue-broker /flue-broker cmd/flue/flue-broker.bin
 # So a signed context always wins over the placeholder, a bare local
 # build falls back to it, and go:embed never sees a missing file.
 RUN cp -n cmd/flue/flue-broker.sigstore.json.placeholder cmd/flue/flue-broker.sigstore.json
-RUN set -eu; CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -ldflags="-s -w -X main.version=${VERSION}" -o flue ./cmd/flue
+RUN set -eu; CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=${VERSION}" -o flue ./cmd/flue
 
 # The final stage: FROM scratch, one static binary at the root. It
 # ships the target platform's flue, as built by the build stage

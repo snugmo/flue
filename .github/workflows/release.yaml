@@ -88,7 +88,7 @@ jobs:
       - name: Build broker (embed source)
         env:
           CGO_ENABLED: 0
-        run: go build -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
+        run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
       - name: Place the placeholder broker bundle (embed source)
         run: test -f cmd/flue/flue-broker.sigstore.json || cp cmd/flue/flue-broker.sigstore.json.placeholder cmd/flue/flue-broker.sigstore.json
       - name: Test
@@ -106,7 +106,7 @@ jobs:
       - name: Build broker (embed source)
         env:
           CGO_ENABLED: 0
-        run: go build -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
+        run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
       - name: Place the placeholder broker bundle (embed source)
         run: test -f cmd/flue/flue-broker.sigstore.json || cp cmd/flue/flue-broker.sigstore.json.placeholder cmd/flue/flue-broker.sigstore.json
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
