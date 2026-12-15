@@ -985,7 +985,7 @@ func (f *agentFilter) isAllowed(fp string) bool {
 }
 
 // logf traces one agent operation at debug level (enable with
-// --log-level=debug; the former -verbose flag). For ops about a specific
+// --log-level=debug). For ops about a specific
 // key, ktype is the key type (e.g. ssh-ed25519) and detail the key
 // fingerprint, logged as the type and fingerprint fields; for the rest,
 // ktype is empty and detail a summary (or empty). When an allowlist
@@ -1298,12 +1298,10 @@ func receiveListener(ctrl net.Conn, pol *policy, clients *clientSet) (net.Listen
 	} else if cerr != nil {
 		log.Warn("flue: no broker credentials in handover message", "err", cerr)
 	}
-	// The received fd is validated before the session check's state is
+	// Validate the received fd before the session check's state is
 	// decided and logged: a handover that carries no usable listener is a
-	// session failure (the returned error makes the caller abort), and
-	// deciding the check first (the old order) made a required-mode
-	// failure log "session check on" and then silently proceed to a
-	// session with no listener at all.
+	// session failure (the returned error makes the caller abort), so a
+	// required-mode session never reaches the "session check on" line.
 	if flags&unix.MSG_CTRUNC != 0 {
 		log.Warn("flue: control message truncated; discarding")
 		perr = errors.New("truncated")

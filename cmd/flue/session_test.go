@@ -184,10 +184,9 @@ func TestSessionIsPrivate(t *testing.T) {
 		})
 	})
 
-	// Regression: the wrapped command is already forked and is a member of
-	// the broker-led session. The old "no other live member" test read
-	// this descendant as a foreign member and reported the session shared;
-	// the leader test must call it private.
+	// Regression test: the wrapped command is already forked and is a
+	// member of the broker-led session, so the leader test must report the
+	// session private rather than treating this descendant as foreign.
 	t.Run("broker leads its session, wrapped command forked", func(t *testing.T) {
 		withProcRoot(t, func(tt string) {
 			writeStat(t, tt, "100", "100 (broker) S 1 100 100 0")

@@ -27,7 +27,7 @@ type refusalLimiter struct {
 
 // reject logs one refusal: in full for the first of a burst, counted
 // otherwise. A nil limiter (a policy built without one) logs every
-// refusal in full — the pre-rate-limit behavior. Its two log.Log calls
+// refusal in full. Its two log.Log calls
 // are nolint'd (sloglint static-msg): msg is a parameter here, but
 // every caller passes a constant string, so the check's intent (no
 // format-string thinking) holds at the call sites.
