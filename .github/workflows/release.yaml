@@ -91,6 +91,14 @@ jobs:
         run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
       - name: Place the placeholder broker bundle (embed source)
         run: test -f cmd/flue/flue-broker.sigstore.json || cp cmd/flue/flue-broker.sigstore.json.placeholder cmd/flue/flue-broker.sigstore.json
+      # Same vulnerability gate as the CI workflow's test job (see
+      # ci.yaml): a release must not ship with a known reachable
+      # vulnerability. govulncheck is installed by version (not a
+      # third-party action) so the scan tool is itself auditable.
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Vulnerability scan (govulncheck)
+        run: $(go env GOPATH)/bin/govulncheck ./...
       - name: Test
         run: go test ./...
 

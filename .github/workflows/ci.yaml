@@ -57,6 +57,18 @@ jobs:
         run: go build -trimpath -buildvcs=false -ldflags="-s -w" -o cmd/flue/flue-broker.bin ./cmd/flue-broker
       - name: Place the placeholder broker bundle (embed source)
         run: test -f cmd/flue/flue-broker.sigstore.json || cp cmd/flue/flue-broker.sigstore.json.placeholder cmd/flue/flue-broker.sigstore.json
+      # Vulnerability gate (SLSA "Security Best Practices": prompt vuln
+      # fixing presupposes detection). govulncheck does call-graph-aware
+      # symbol-level analysis: it reports only the vulnerabilities the
+      # code actually reaches, across both the imported modules and the
+      # Go standard library. Installed by version (not a third-party
+      # action) so the scan tool is itself auditable; the version is
+      # pinned and the toolchain (go.mod `toolchain`) carries the Go
+      # patch level the stdlib findings are checked against.
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Vulnerability scan (govulncheck)
+        run: $(go env GOPATH)/bin/govulncheck ./...
       - name: Test
         run: go test ./...
 
