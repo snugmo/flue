@@ -11,7 +11,8 @@
 #     broker from any flue can verify it offline (flue broker
 #     sigstore-bundle + cosign verify-blob --bundle);
 #   - the image is pushed to ghcr.io/snugmo/flue, attested with SLSA
-#     build provenance (one attestation per architecture), signed
+#     build provenance (one attestation per architecture, plus one for
+#     the manifest-list digest the release tag points at), signed
 #     (Sigstore keyless), and given an SBOM attestation (one per
 #     architecture, from a CycloneDX SBOM of that arch's image);
 #   - the release assets are the image's own bytes: each architecture's
@@ -308,6 +309,22 @@ jobs:
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.build-arm64.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: true
+      # The umbrella digest (the manifest list the release tag and
+      # latest point at) gets its own provenance attestation: a
+      # consumer who copies the digest they pulled — the list digest,
+      # not a per-arch child — can verify with
+      # `gh attestation verify oci://ghcr.io/snugmo/flue@<list-digest>`
+      # without first resolving the list down to a child manifest.
+      # (The cosign --recursive signature below already covers the
+      # list digest; this closes the same gap for the attestation
+      # store.)
+      - name: Attest the manifest list (SLSA provenance)
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.list.outputs.digest }}
           push-to-registry: true
           create-storage-record: true
       # A CycloneDX SBOM of each per-arch image, scanned straight from
