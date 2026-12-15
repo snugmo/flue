@@ -14,7 +14,7 @@ proxies each client connection to the real host agent
 ```
 cmd/flue/           host side: socketpair control channel, filtered agent proxy; embeds the built broker binary and its sigstore bundle (go:embed)
 cmd/flue-broker/    container side: thin listener + one-shot listener-fd handoff
-docs/               on-demand details: flue.md, flue-broker.md, embedded-broker.md, build.md, duplication-policy.md, code-quality.md (review log)
+docs/               on-demand details: flue.md, flue-broker.md, embedded-broker.md, build.md, slsa.md (build level + L3 migration plan), duplication-policy.md, code-quality.md (review log)
 Containerfile       multi-stage image build: broker golang stage → flue-broker scratch stage (one per target platform; the go:embed source, and the broker attestation input) → flue golang stage → FROM scratch final stage (just /flue)
 README.md           usage, flags, how-it-works, security
 ```
@@ -81,6 +81,7 @@ README.md           usage, flags, how-it-works, security
   [docs/embedded-broker.md](docs/embedded-broker.md) (embedded broker:
   injection and the `flue broker` subcommands),
   [docs/build.md](docs/build.md) (image),
+  [docs/slsa.md](docs/slsa.md) (SLSA build level + L3 migration plan),
   [docs/code-quality.md](docs/code-quality.md) (review log — item 56,
   `.idea/` in `.gitignore`, is open by deferral).
 

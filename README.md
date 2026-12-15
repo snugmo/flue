@@ -275,17 +275,28 @@ bundles cannot ride one build), the per-architecture images then
 assembled into the manifest list with `docker buildx imagetools
 create`. What is signed and attested:
 
-- the **manifest list** — a Sigstore keyless cosign signature and a
-  SLSA build-provenance attestation (one per architecture), both keyed
-  to the list digest, so they cover all of its tags. The signature's
-  certificate identity is the SAN URI of the release workflow file at
-  the pushed ref — *not* the account that pushed the tag (that is how
-  fulcio identifies a GitHub Actions run; the identity embeds the ref,
-  so it differs per tag).
+- the **manifest list** — a Sigstore keyless cosign signature, plus a
+  SLSA build-provenance attestation keyed to the list digest (one per
+  architecture, and one for the list itself), so they cover all of its
+  tags. The signature's certificate identity is the SAN URI of the
+  release workflow file at the pushed ref — *not* the account that
+  pushed the tag (that is how fulcio identifies a GitHub Actions run;
+  the identity embeds the ref, so it differs per tag).
+- **each architecture's image** — a SLSA build-provenance attestation
+  and a CycloneDX SBOM attestation, both pushed to the registry next
+  to the per-architecture child manifest (OCI referrers), so
+  `gh attestation verify oci://ghcr.io/snugmo/flue@<digest>` finds
+  them.
 - **each architecture's `flue` binary** (a release asset), signed and
-  shipping its self-contained `.sigstore.json` bundle next to it. The
-  binaries are extracted from the pushed, signed, attested image, so
-  they are byte-identical to the image's.
+  shipping its self-contained `.sigstore.json` bundle next to it, and
+  carrying SLSA build-provenance and CycloneDX SBOM attestations in
+  GitHub's attestation store. The binaries are extracted from the
+  pushed, signed, attested image, so they are byte-identical to the
+  image's.
+- **the binary SBOM** — `flue.cdx.json`, a CycloneDX bill of materials
+  for the source tree the binaries are built from, published as a
+  release asset and covered by `SHA256SUMS`, so the component list is
+  readable without `gh attestation` or registry access.
 - **the two `flue-broker` binaries**, exported from the Containerfile's
   `flue-broker` stage — the exact files the `flue` build stage
   embedded — attested and signed; each platform's bundle is embedded
@@ -294,6 +305,19 @@ create`. What is signed and attested:
   offline with `cosign verify-blob --bundle`, or against the GHCR
   attestations with `gh attestation verify`.
 
+A `verify` job in the release workflow re-checks the published
+artifacts after the release (image signature and attestations, binary
+signatures and attestations, `SHA256SUMS`), so a missing, tampered, or
+foreign-signed artifact fails the release rather than shipping.
+
+**SLSA build level:** the releases meet **SLSA Build Level 2** —
+provenance generated and signed by a hosted build platform (GitHub
+Actions, Sigstore keyless), with the authenticity of the provenance
+validated at verification time. Level 3 (a hardened, non-user-
+influenced build platform with build/signing isolation) is not
+claimed; see [docs/slsa.md](docs/slsa.md) for what a migration would
+require.
+
 Verify from any machine:
 
 ```sh
@@ -301,21 +325,33 @@ tag=1.2.3   # the release tag, without the leading v
 identity="https://github.com/snugmo/flue/.github/workflows/release.yaml@refs/tags/v${tag}"
 
 # 1. Signature: this workflow file at this tag, under the GHA OIDC issuer
+#    (--recursive also checks each per-architecture child manifest)
 cosign verify ghcr.io/snugmo/flue:$tag \
   --certificate-identity "$identity" \
-  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --recursive
 
-# 2. Provenance: built by snugmo/flue's release workflow
+# 2. Provenance: built by snugmo/flue's release workflow. Works on the
+#    manifest-list digest (and on a per-architecture child digest).
 gh attestation verify ghcr.io/snugmo/flue:$tag --source snugmo/flue
 
-# 3. Binaries: each asset ships a self-contained sigstore bundle
+# 3. SBOM attestation for the image (CycloneDX predicate)
+gh attestation verify ghcr.io/snugmo/flue:$tag --source snugmo/flue \
+  --predicate-type https://cyclonedx.org/bom
+
+# 4. Binaries: each asset ships a self-contained sigstore bundle
 #    (same identity as the image signature: same workflow file, same ref)
 cosign verify-blob "flue_${tag}_linux_amd64" \
   --bundle "flue_${tag}_linux_amd64.sigstore.json" \
   --certificate-identity "$identity" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
 
-# 4. The broker embedded in a release flue: recover the signed pair
+# 5. Binary provenance + SBOM attestations (GitHub attestation store)
+gh attestation verify "flue_${tag}_linux_amd64" --source snugmo/flue
+gh attestation verify "flue_${tag}_linux_amd64" --source snugmo/flue \
+  --predicate-type https://cyclonedx.org/bom
+
+# 6. The broker embedded in a release flue: recover the signed pair
 #    from the binary itself (broker executable + broker
 #    sigstore-bundle) and verify it offline — the bundle's certificate
 #    carries the same identity as the image signature
@@ -325,6 +361,11 @@ cosign verify-blob /tmp/flue-broker \
   --bundle /tmp/flue-broker.sigstore.json \
   --certificate-identity "$identity" \
   --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+
+# 7. The binary SBOM is a release asset: read the component list
+#    directly, and check the published sums
+sha256sum -c SHA256SUMS
+jq '.components[] | {name, version}' flue.cdx.json
 ```
 
 ## How it works
