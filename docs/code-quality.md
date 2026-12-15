@@ -5,7 +5,8 @@ and agent-bridge security, from the initial review through the
 2026-11-02 security review. **All items are fixed except item 56**
 (open, deferred by the user). This file is the index; the detailed
 rationale for each fix lives in the fixing commit and in the current
-docs (the `cmd/*/main.go` file headers, `docs/flue.md`). Add new
+docs (`docs/flue.md`, `docs/flue-broker.md`, `docs/embedded-broker.md`).
+Add new
 items here, each with a status — **open** or **fixed** (with the
 fixing commit) — and update the status when an item is addressed.
 

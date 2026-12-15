@@ -1,8 +1,8 @@
 # flue (host-side binary)
 
-`cmd/flue` — the host-side half of the bridge. The file header in
-`main.go` is the authoritative overview; this doc covers the mechanics an
-agent needs when changing the code.
+`cmd/flue` — the host-side half of the bridge. This doc is the
+authoritative overview; it covers the mechanics an agent needs when
+changing the code.
 
 ## Modes
 
@@ -149,8 +149,8 @@ listener.
   `--allow-key`) union into the `--allow-key` set, so the file and the
   flag form one key list that still intersects `--allow-key-type`.
 - Policy — the per-operation detail is in the README's
-  **Filter policy** table and the file header; the code-level notes an
-  agent changing the filter needs:
+  **Filter policy** table; the code-level notes an agent changing the
+  filter needs:
   - The matching key list is the `--allow-key` fingerprints (SHA256,
     repeatable) unioned with the `--allow-key-file` keys' fingerprints;
     `--allow-key-type` (repeatable, wire type name) intersects it.

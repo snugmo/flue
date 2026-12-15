@@ -38,9 +38,10 @@ README.md           usage, flags, how-it-works, security
   pairs, so `log.Error("msg: %v", err)` logs a `!BADKEY` pair. Use the
   `fatalf` helper for fatal errors (plain text to stderr + exit 1, it
   Sprintfs first) and format the string explicitly for slog messages.
-- **The file headers in `cmd/*/main.go` are the authoritative
-  documentation** of each binary — read them before changing that
-  binary.
+- **Source comments stay short** — what a developer changing the code
+  needs, not architecture prose; the higher-level explanations live in
+  `docs/`. The file headers in `cmd/*/main.go` are the entry points —
+  read them (and the docs they point to) before changing that binary.
 - **Do not "fix" the deliberate duplication** into a shared package:
   [docs/duplication-policy.md](docs/duplication-policy.md).
 - **`cmd/flue` embeds the built broker and its sigstore bundle** (`cmd/flue/flue-broker.bin`

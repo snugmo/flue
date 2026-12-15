@@ -2,22 +2,13 @@ package main
 
 import "io"
 
-// crlfWriter terminates bare newlines as \r\n. It wraps the log output
-// when that output goes straight to the user's terminal and the
-// subcommand spawns a child that may take the terminal (enter, debug).
-// Such a child (a podman exec that requests a tty) puts the shared
-// terminal into raw mode, which disables OPOST and with it ONLCR: the
-// terminal then no longer translates a bare \n into CR+NL on output.
-// A log record flue writes itself while the child owns the terminal
-// (the handover lines, a session-check refusal, the exit report) ends
-// with a bare \n in that state: the cursor drops to the next row
-// without returning to column zero, so the record that follows starts
-// where the previous one ended (and overwrites it when shorter).
-// Ending every line with \r\n instead renders correctly in raw mode,
-// and is harmless in cooked mode, where ONLCR turns the \n into \r\n
-// and the extra \r is a no-op at column zero. A \n already preceded by
-// a \r is passed through unchanged, so data that carries its own
-// \r\n line endings is never doubled up.
+// crlfWriter terminates bare newlines as \r\n, for log output written
+// to a terminal while a child (a podman exec requesting a tty) owns it
+// in raw mode — raw mode disables ONLCR, so a bare \n would leave the
+// cursor mid-row and the next record would start where the previous
+// ended. \r\n renders correctly in raw mode and is a no-op at column
+// zero in cooked mode; a \n already preceded by \r passes through
+// unchanged.
 type crlfWriter struct {
 	w      io.Writer
 	lastCR bool // the last byte written to w was a '\r'

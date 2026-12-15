@@ -1,69 +1,18 @@
 // Command flue-broker is the container-side half of the flue SSH agent
-// bridge.
-//
-// It listens on a Unix socket inside the container (a unique per-session
-// path by default; -sock pins one) so that ssh / ssh-add / git inside the
-// container can use it via SSH_AUTH_SOCK — the wrapper mode sets that
-// variable for its child; standalone mode leaves it to the caller.
-// Rather than proxying each client connection itself, it hands the
+// bridge. It listens on a Unix socket inside the container (a unique
+// per-session path by default; -sock pins one), then hands the
 // *listening* fd to the host (flue) over a control socketpair (fd 3 by
-// default; -fd names another) using SCM_RIGHTS. The host then accepts
-// connections directly on that listener and proxies each one to the real
-// agent with filtering applied.
+// default; -fd names another) using SCM_RIGHTS. The host accepts client
+// connections on that listener and proxies them to the real agent with
+// filtering applied.
 //
 // The broker is deliberately thin: after handing over the listener it
 // performs no protocol parsing, no key filtering, and never reads from or
 // writes to client connections.
 //
-// Three modes:
-//
-//  1. Standalone (no arguments, no -default-shell): the broker hands over
-//     the listener and blocks until the control channel reports the host
-//     gone (EOF) or a SIGTERM/SIGHUP/SIGINT arrives, then exits and
-//     removes the socket. This is the original behavior.
-//
-//  2. Wrapper (one or more arguments): the broker hands over the listener,
-//     then launches the given command as a child process inside the
-//     container (e.g. `flue-broker bash`) with SSH_AUTH_SOCK pointed at its
-//     socket, and waits for it. The child's stdio is wired straight through,
-//     so an interactive shell works. The broker exits with the child's exit
-//     status. If the host's departure arrives on the control channel
-//     (best-effort; in an exact race with the child's exit either event
-//     can win), the child is killed — its descendants may be orphaned in
-//     the container, but the agent socket is removed so they can no
-//     longer reach it — and the broker exits 1.
-//
-//  3. Default shell (-default-shell, no arguments): the broker resolves a
-//     shell inside the container and runs it in wrapper mode, in this
-//     order: $SHELL when set and usable (a path as-is, or a bare name in
-//     $PATH, that is an existing regular file the current user may
-//     execute and, when /etc/shells exists with entries, is listed in
-//     it), then /bin/bash, then /bin/sh, then bash and sh in $PATH; a
-//     set-but-unusable $SHELL is logged at warn with the reason, and a
-//     clear error is returned when none is usable. `flue enter` passes
-//     this flag when no command is given.
-//
-// Usage (see flue on the host side). Wrapper mode — get a shell inside the
-// container with the agent available (the broker sets SSH_AUTH_SOCK for
-// the child, so -e is not required):
-//
-//	flue --allow-all debug -- podman exec --preserve-fds 1 <container> flue-broker bash
-//
-// …or just `flue enter <container> [command…]`, which runs that wrapper-
-// mode podman exec for you (with no command it passes -default-shell and
-// the broker resolves the shell in the container; $FLUE_ENTER_CMD on the
-// host, when set and non-blank, takes precedence) and injects the broker
-// in memory by default. Standalone mode (no command)
-// leaves SSH_AUTH_SOCK to the caller, so pin -sock to a fixed path:
-//
-//	flue debug -- podman exec --preserve-fds 1 \
-//	  -e SSH_AUTH_SOCK=/tmp/flue.sock <container> \
-//	  flue-broker -sock /tmp/flue.sock
-//
-// -version prints the build version and exits. The version is a package
-// variable stamped at link time with -ldflags "-X main.version=<version>"
-// (the Containerfile's build stage does this — the release workflow
-// passes the release tag); a plain `go build` reports "dev".
+// Three modes — standalone, wrapper, and default shell — plus the
+// control-channel, socket-path, and CLOEXEC mechanics are documented in
+// docs/flue-broker.md; the host side is documented in docs/flue.md.
 package main
 
 import (
@@ -128,14 +77,11 @@ func parseLevel(s string) (slog.Level, error) {
 	return 0, fmt.Errorf("unknown log level %q (want debug, info, warn, or error)", s)
 }
 
-// failf prints the formatted message to stderr and returns the exit code
-// (1), keeping the traditional CLI fatal behavior (a plain-text line, as
-// log.Fatalf used to produce) rather than a slog record — usage and flag
-// errors in particular must read as ordinary text. Unlike flue's fatalf it
-// returns instead of exiting, so run's deferred cleanup (socket removal)
-// still happens. The format string is printf-substituted; note that slog
-// does not interpret format verbs (it treats the args as key/value pairs).
-// slog is used for the non-fatal, leveled operational logging.
+// failf prints the formatted message to stderr and returns exit code 1 —
+// a plain-text line (usage and flag errors must read as ordinary text),
+// not a slog record. Unlike flue's fatalf it returns instead of exiting,
+// so run's deferred cleanup (socket removal) still happens. The format
+// string is printf-substituted; slog does not interpret format verbs.
 func failf(format string, args ...any) int {
 	fmt.Fprintln(os.Stderr, fmt.Sprintf(format, args...))
 	return 1
@@ -189,16 +135,13 @@ func main() {
 	os.Exit(run())
 }
 
-// setProcName sets the process's comm name — what `ps` shows and what
-// /proc/<pid>/comm contains — to name. The name must be at most 15
-// characters, so longer ones are ignored (prctl would truncate them,
-// dropping the null terminator and leaving a mangled name). The name is
-// copied to a NUL-terminated buffer first: Go string data is not
-// NUL-terminated, and passing it raw lets prctl read past the name into
-// whatever bytes follow it in the binary. Failures (non-Linux or an old
-// kernel) are silently ignored: this is cosmetic. It matters most when
-// the broker runs from the injected memfd, where the on-disk name would
-// otherwise be /proc/self/fd/4.
+// setProcName sets the process's comm name (what `ps` shows) to name.
+// Names over 15 characters are ignored (prctl would truncate and mangle
+// them). The name is copied into a NUL-terminated buffer first: Go string
+// data is not NUL-terminated, and prctl would read past it otherwise.
+// Failures are silently ignored — cosmetic, though it matters when the
+// broker runs from the injected memfd (on-disk name would be
+// /proc/self/fd/4).
 func setProcName(name string) {
 	if len(name) > 15 {
 		return

@@ -9,23 +9,15 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// loadAllowKeyFile reads a key allowlist from path — one public key per
-// line, in the authorized_keys format ssh-keygen and ssh-add print (an
-// optional trailing comment; blank lines and # comment lines are
-// skipped; an OpenSSH option prefix on a line, as in a real
-// authorized_keys, is allowed) — and returns the fingerprints of the
-// keys it contains. They are the same values --allow-key takes,
-// computed by keyFingerprint: for a certificate that is the underlying
-// key's fingerprint, so a file of authorized_keys lines admits exactly
-// the keys the corresponding --allow-key flags would. The fingerprints
-// union into the --allow-key set (runChildWithAgent), so the file
-// intersects with --allow-key-type exactly like the flags do. It fails
-// closed: an unreadable file, a non-blank, non-comment line that does
-// not parse as a key, or a file with no keys at all, is an error (naming
-// the line), so a session never starts with a silently shrunken
-// allowlist. ssh.ParseAuthorizedKey is called per line on purpose: on a
-// multi-line input it skips lines it cannot parse, which would drop a
-// mistyped key without a trace.
+// loadAllowKeyFile reads an authorized_keys-format file (one public key
+// per line; blank lines, # comments, and an OpenSSH option prefix
+// allowed) and returns the fingerprints of its keys — the same values
+// --allow-key takes (keyFingerprint), unioned into the --allow-key set.
+// It fails closed: an unreadable file, a line that does not parse as a
+// key, or a file with no keys at all is an error, so a session never
+// starts with a silently shrunken allowlist. ssh.ParseAuthorizedKey is
+// called per line on purpose: on multi-line input it would skip
+// unparseable lines, dropping a mistyped key without a trace.
 func loadAllowKeyFile(path string) (map[string]struct{}, error) {
 	// #nosec G304 — --allow-key-file is the user's explicit choice of
 	// allowlist; the file is read, never written.

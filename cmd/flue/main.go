@@ -1,215 +1,18 @@
-// Command flue is the host-side half of the flue SSH agent bridge.
+// Command flue is the host-side half of the flue SSH agent bridge: it
+// creates a SOCK_SEQPACKET control socketpair, hands one end to the
+// container as fd 3, receives the broker's listening socket over the
+// other end, and proxies each client connection to the real host agent
+// ($SSH_AUTH_SOCK) through the key allowlist filter. Each client gets a
+// fresh upstream connection, so repeated ssh / ssh-add / git invocations
+// all work.
 //
-// It creates a Unix socketpair (SOCK_SEQPACKET) and passes one end into the
-// container as fd 3 via `podman exec --preserve-fds 1`. The container-side
-// broker (flue-broker) listens on a Unix socket, then hands that listening
-// fd back to the host over the control channel. The host validates the
-// received fd (a listening Unix stream socket) and accepts client
-// connections directly on it, proxying each one to the real host agent
-// ($SSH_AUTH_SOCK) using golang.org/x/crypto/ssh/agent with a filtering
-// wrapper. Each client gets a fresh upstream connection, so repeated
-// ssh / ssh-add / git invocations all work.
+// flue blocks on its child (the container command) rather than on the
+// control channel, and closes the listener and every remaining client
+// connection (client side and per-client upstream) when the child exits.
 //
-// Lifetime is driven by the process tree, not the control channel. The
-// control channel carries exactly one message (the listener fd); its
-// connection stays open until the broker is gone (so the broker never sees a
-// premature "host gone"), and flue blocks on its child (the `podman exec`
-// that runs the broker) exiting. In standalone mode the broker runs until
-// flue is signalled; in wrapper mode the broker exits when the wrapped
-// command does, so flue returns that command's exit status. On the child's
-// exit, flue closes the listener and every remaining connection — the
-// client side and the per-client upstream to the host agent (a handler can
-// be blocked reading an unresponsive agent, which closing the client side
-// alone does not unblock) — and waits for the handlers before returning.
-//
-// The filter implements agent.ExtendedAgent:
-//   - List: forwarded, but only keys that pass every list that is set
-//     are returned: a key passes the --allow-key list if its fingerprint
-//     is in it and the --allow-key-type list if its type is in it — a
-//     list left unset imposes no restriction, so with both set a key
-//     must match both (the lists intersect, not union). All keys are
-//     returned only in the --allow-all open filter (both lists empty;
-//     with neither an allowlist nor --allow-all the session is refused
-//     before it starts).
-//   - Sign / SignWithFlags: forwarded only for keys that pass the same
-//     lists.
-//   - Add, Remove, RemoveAll, Lock, Unlock, Signers: always denied.
-//   - Extension: only session-bind@openssh.com is forwarded (unless
-//     --no-session-bind is set, in which case no extension is forwarded).
-//
-// A certificate matches by both its certificate type (e.g.
-// ssh-ed25519-cert-v01@openssh.com) and its underlying key's type, and
-// its fingerprint is the underlying key's — so --allow-key-type can
-// admit or deny certificates independently of static keys, and a key of
-// an unknown or unparsable type matches no type list (denied when
-// --allow-key-type is set). A key an allowlist denies is logged with a
-// reason field naming the violated list(s) by flag name, so the trace
-// says which flag to adjust; the error returned to the client is
-// deliberately the same either way.
-//
-// A second gate is the session check. At handover, flue checks that the
-// broker's session (learned from the handover message's credentials) is a
-// closed set: its leader is the broker, or the per-exec helper that led
-// it has already exited, so it can hold only the broker and its
-// fork-inherited descendants — the processes of this exec. Membership is
-// inherited by fork only, so this is what an exec that created its own
-// session looks like, with or without a tty (the broker is its leader, or
-// the per-exec helper that led it has already exited). flue then verifies
-// that each client shares the broker's session (SO_PEERCRED on the
-// accepted connection, session id from /proc, and a SO_PEERPIDFD
-// liveness check against the pid-reuse race) and refuses clients in any
-// other session, failing closed when a session cannot be determined. An
-// exec led by a live foreign process — the container's init session, where
-// older runtimes place an exec — is not a closed set, and the check is
-// off for it.
-//
-// The check's mode depends on how the broker was started (sessionCheckMode):
-// an injected broker run with a tty (`flue enter` from a terminal) makes
-// the check required — if it cannot be enabled (no broker credentials in
-// the handover, the broker's session unreadable, or its session not
-// private), flue aborts the session, failing closed rather than silently
-// serving one without the second gate. Without injection — an enter with
-// --no-inject-broker, or the flue debug passthrough, where the broker runs
-// unmodified from the image — the broker is untrusted code that could
-// hand over a listener from any session it controls, so the check is not
-// used (a warning is logged). In the remaining case (an injected broker
-// without a tty) the check is advisory: on when the broker's session is
-// private, off otherwise; its state is logged at info at handover. On
-// enter, --session-check=required|advisory|off overrides the choice (an
-// explicit choice is logged at info; the default at handover).
-//
-// flue is a cobra CLI with four subcommands: enter, debug, broker (which
-// itself has three sub-subcommands), and version. The root --help output
-// lists them in three cobra command groups, in order: "Commands"
-// (enter — the daily driver), "Low-level commands" (debug and broker —
-// the development and debugging forms), and "Utility commands" (version,
-// together with
-// cobra's auto-generated help and completion commands). The global flags
-// (--sock, --allow-key, --allow-key-file, --allow-key-type, --allow-all,
-// --no-session-bind, --log-level, --log-file) are persistent: place them
-// before the subcommand. The subcommand's arguments follow the subcommand name, and a
-// --
-// separates them from the target command so the target's own flags are
-// passed through verbatim (cobra/pflag, unlike stdlib flag, keeps
-// scanning for flags after positional arguments).
-//
-// Two flags also read environment variables as a fallback when the flag
-// itself is not set on the command line: --log-level reads $FLUE_LOG_LEVEL,
-// and enter --inject-broker reads $FLUE_INJECT_BROKER (a recognized value:
-// truthy keeps the default on, falsy disables it). An explicitly set flag
-// always wins; the env var only fills in when the flag is absent. The
-// command that enter runs by default (with no command argument) is
-// likewise overridable: $FLUE_ENTER_CMD (whitespace-split) takes
-// precedence when set and non-blank, else the broker resolves a shell
-// inside the container (the -default-shell flag: $SHELL, /bin/bash,
-// /bin/sh, then bash or sh in $PATH); an explicit command always wins.
-//
-// Log output that goes to a terminal is written through a crlfWriter in
-// the subcommands that proxy the agent (enter, debug): their child (a
-// podman exec that requests a tty) puts the shared terminal into raw
-// mode, which disables ONLCR — a bare \n no longer returns the cursor
-// to column zero, so a record flue writes itself while the child owns
-// the terminal would end with a bare \n and the next record would start
-// where it ended. \r\n line endings render in both raw and cooked
-// mode; piped stderr and --log-file stay plain \n.
-//
-// debug — the low-level escape hatch: when enter's built-in podman exec
-// fails or does not fit, run any command that receives the control
-// socketpair yourself (typically flue-broker, or a wrapper that preserves
-// fd 3):
-//
-//	flue --allow-all debug -- podman exec --preserve-fds 1 <container> flue-broker bash
-//
-// (--allow-all because the filter is fail closed by default; an
-// allowlist works too). (wrapper mode: the broker sets SSH_AUTH_SOCK for
-// its child). In
-// standalone mode (no command after flue-broker), the caller must name the
-// socket, so pin -sock to a fixed path and set SSH_AUTH_SOCK to it:
-//
-//	flue debug -- podman exec --preserve-fds 1 \
-//	  -e SSH_AUTH_SOCK=/tmp/flue.sock <container> \
-//	  flue-broker -sock /tmp/flue.sock
-//
-// enter — the daily driver, the main flow. It runs the podman exec for
-// you, in wrapper
-// mode (so the broker sets SSH_AUTH_SOCK for the wrapped command):
-//
-//	flue enter [container] [command [args…]]
-//
-// No container defaults to cote; no command means $FLUE_ENTER_CMD
-// (whitespace-split) when set and non-blank, else a shell the broker
-// resolves in the container (-default-shell); a tty is allocated when
-// both stdin and stdout are terminals. A `--` separator takes
-// precedence: the tokens after it are the command and the single
-// positional argument before it — if any — names the container, so
-// `flue enter -- bash` runs bash in the default container, not the
-// default command in a container named bash. The broker is not taken from the
-// image by default: it is injected in memory (a memfd the container execs
-// via /proc/self/fd/4), so no writable filesystem or image-side broker is
-// needed; --no-inject-broker (or --inject-broker=false) uses the image's.
-// flue exits when the container command does, returning its exit code. The
-// in-container socket path is unique per session (the broker generates it:
-// XDG_RUNTIME_DIR, else /run/user/<uid>, else /run, else /tmp) and is
-// exported to the wrapped command as SSH_AUTH_SOCK.
-//
-// broker — the group that exposes the embedded flue-broker (see
-// embed.go), with three sub-subcommands, none of which needs an agent
-// socket (the root PersistentPreRun resolves the agent socket only for
-// the subcommands that proxy it, debug and enter):
-//
-//	flue broker executable <filename>
-//
-// Writes the embedded broker back out: the result is a byte-identical
-// copy of the built flue-broker (mode 0755).
-//
-//	flue broker sha256
-//
-// Prints the SHA256 of the embedded flue-broker (the same bytes broker
-// executable writes) as a bare hex digest. That is the value `sha256sum`
-// of the extracted (or release tarball's) flue-broker, so the embedded
-// broker can be compared against any other source — a separately built
-// flue-broker, an image's /usr/local/bin/flue-broker, another flue's
-// embed — without writing the binary out.
-//
-//	flue broker sigstore-bundle [filename]
-//
-// Writes the embedded broker's sigstore bundle back out: the cosign
-// signature, signing certificate, and chain for the embedded
-// flue-broker's bytes, byte-identical to the bundle that was embedded
-// when flue was built. The filename form writes that file (mode 0644);
-// with no filename, or with "-", the bundle goes to stdout. Together
-// with broker executable it is how an extracted broker is verified
-// *offline* with cosign (cosign verify-blob
-// <file> --bundle <bundle> — no registry or network lookup at verify
-// time): in a release build the release workflow signed the broker it
-// built (Sigstore keyless, the identity being the workflow file at the
-// pushed ref); in a local build it is a bundle you signed the broker
-// with, or the placeholder — which broker sigstore-bundle warns about
-// when it writes or prints it, since it carries no signature.
-//
-// version — prints the build version (the same one-line string the root
-// --version flag prints):
-//
-//	flue version
-//
-// The version is a package variable stamped at link time with
-// -ldflags "-X main.version=<version>" (the Containerfile's build stage
-// does this, for local and release builds alike — the release workflow
-// passes the release tag); a plain `go build` reports "dev".
-//
-// flue also embeds a complete copy of the flue-broker built at the same
-// time (see embed.go): go:embed reads cmd/flue/flue-broker.bin, which the
-// build must produce by building flue-broker *first*; a missing file fails
-// the compile, so a flue without its broker is never built silently. The
-// embedded bytes are the built broker's, untransformed, so identical.
-// Alongside the binary, flue embeds the broker's sigstore bundle
-// (go:embed reads cmd/flue/flue-broker.sigstore.json): the cosign signature,
-// certificate, and chain for those same bytes — signed by the release
-// workflow in a release, by a local cosign key (or keyless context) in a
-// signed local build, or the committed placeholder template in an
-// unsigned local build. So a flue extracted from anywhere — the image,
-// a release asset, a local build — carries its broker and the means to
-// verify it offline (broker sigstore-bundle, above).
+// For the subcommand reference, usage examples, the filter policy, the
+// session check, and the embedded broker, see docs/flue.md,
+// docs/flue-broker.md, and docs/embedded-broker.md.
 package main
 
 import (
@@ -772,14 +575,11 @@ func parseSessionCheckMode(s string) (sessionCheckMode, error) {
 
 // enterTarget splits the `flue enter` arguments into the container name
 // (default cote) and the command to run inside it (nil when none is
-// given: see enterDefaultCmd). A `--` separator (recovered from the raw process
-// arguments, see enterDashDash) takes precedence over that split: the
-// tokens after it are the command, and the single positional argument
-// before it — if any — names the container, so `flue enter -- bash` runs
-// bash in the default container instead of the default command in a
-// container named bash. A separator with nothing after it is a no-op.
-// More than one positional argument before the separator is a usage
-// error.
+// given: see enterDefaultCmd). A `--` separator (see enterDashDash) takes
+// precedence: the tokens after it are the command, and the single
+// positional argument before it — if any — names the container. A
+// separator with nothing after it is a no-op; more than one positional
+// argument before it is a usage error.
 func enterTarget(args []string) (container string, cmd []string, err error) {
 	if dashCmd, preCount, present := enterDashDash(args); present && len(dashCmd) > 0 {
 		switch preCount {
@@ -801,26 +601,15 @@ func enterTarget(args []string) (container string, cmd []string, err error) {
 	return container, enterDefaultCmd(), nil
 }
 
-// enterDashDash recovers the `--` separator from the raw process
-// arguments for the enter subcommand: cobra (via pflag) consumes the
-// first one before Run, so it is not in the positional arguments
-// enterTarget receives, but its presence changes how they split — the
-// tokens after the last separator are the target command, and the
+// enterDashDash recovers the `--` separator that pflag strips before Run:
+// the tokens after the last separator are the target command, and the
 // positional arguments before it (at most one) name the container. It
-// returns the tokens after the last separator, the number of positional
-// arguments before the first separator, and whether a separator appears
-// after the subcommand.
+// returns those tokens, the number of positional arguments before the
+// first separator, and whether a separator appears after the subcommand.
 //
-// The anchor is the first `enter` word in os.Args. It is usually the
-// subcommand, but a global flag value may equal `enter` (e.g.
-// `flue --sock enter enter box -- bash`), and the first match then lands
-// on that value instead — harmless, because everything computed below is
-// suffix-based: pflag consumes only the first separator and appends the
-// remaining tokens verbatim (any later `--` included), so the positional
-// arguments cobra hands to Run are exactly the pre-separator positional
-// arguments plus everything after the first separator, and the pre-count
-// is their length difference no matter how many leading tokens (flag
-// value, subcommand, container) the anchor's suffix carries.
+// The anchor is the first `enter` word in os.Args, which may be a global
+// flag value rather than the subcommand (e.g. `flue --sock enter enter
+// box -- bash`); harmless, because everything below is suffix-based.
 func enterDashDash(args []string) (cmd []string, preCount int, present bool) {
 	i := 0
 	for i < len(os.Args) && os.Args[i] != "enter" {
@@ -921,13 +710,10 @@ func runPassthrough(args []string, sockPath string) int {
 // a SOCK_SEQPACKET socketpair to it as fd 3, receives the broker's
 // listening fd over the other end, and proxies each accepted client
 // connection to the host agent with filtering applied. It blocks until
-// the child exits and returns the child's exit code (0 on success). The
-// lifetime model — the control connection stays open until the broker is
-// gone, and the block is on the child, not the channel — is in the file
-// header. checkExplicit marks a mode the user selected with
-// --session-check (rather than one chosen from how the broker was
-// started): the handover log then attributes the check's state to the
-// explicit choice, not to the auto rule.
+// the child exits and returns the child's exit code (0 on success).
+// checkExplicit marks a --session-check mode the user selected
+// explicitly: the handover log then attributes the check's state to that
+// choice rather than to the auto rule.
 func runChildWithAgent(cmdPath string, cmdArgs []string, sockPath string, preserved []*os.File, checkMode sessionCheckMode, checkExplicit bool) int {
 	// Fail closed on an open filter, before the child is spawned: the
 	// proxy's whole purpose is that the container can use only the keys
@@ -1140,18 +926,13 @@ func (a *repeatableStringFlag) describe() string {
 // --- agent filter ---
 
 // policy is the session-wide agent policy: the --allow-key set (unioned
-// with the --allow-key-file keys if that flag is set; empty means allow
-// all), the --allow-key-type set (empty means allow all types), the path of the host agent socket that each client
-// dials, and the broker's pid and session id (0 = unknown) learned from
-// the handover message's credentials. It is built once in
-// runChildWithAgent and shared across all per-client agentFilter values;
-// the broker fields are set once more, by receiveListener. allowAll and
-// noSessionBind mirror the --allow-all and --no-session-bind flags.
-// allowAll is the opt-in to the open filter, not an override: it is the
-// only way to start a session with both allowlists empty (every key
-// listed and signable), and with a non-empty allowlist it is inert —
-// the allowlist still applies — adding only the session-start warning
-// in both cases.
+// with the --allow-key-file keys), the --allow-key-type set, the host
+// agent socket path each client dials, and the broker's pid and session
+// id (0 = unknown) learned from the handover credentials. Built once in
+// runChildWithAgent, shared by all per-client agentFilter values; the
+// broker fields are set once more, by receiveListener. allowAll mirrors
+// --allow-all: it is the only way to start a session with both allowlists
+// empty, and is inert (a warning only) when a non-empty allowlist is set.
 type policy struct {
 	allow                map[string]struct{} // empty = allow all
 	allowTypes           map[string]struct{} // empty = allow all types
@@ -1449,21 +1230,14 @@ func closeFile(f *os.File) {
 	}
 }
 
-// receiveListener reads the single control message (the broker's listening
-// fd, plus the broker's credentials) from the control channel, wraps the fd
-// in a *net.UnixListener, and starts a background accept loop that proxies
-// each client connection to the agent. The sender's credentials
-// (SCM_CREDENTIALS) ride the same message; receiveListener turns the
-// broker's pid into its session id and stores it on the policy
-// (0 = unknown: no credentials, or the broker already gone). The control
-// message is one-shot, but the control connection is NOT closed here: the
-// caller keeps it open until the broker is gone, so the broker (which reads
-// its own end) does not observe a premature "host gone". The caller closes
-// ctrl.
+// receiveListener reads the single control message (the broker's
+// listening fd plus its SCM_CREDENTIALS), wraps the fd in a
+// *net.UnixListener, stores the broker's session id on the policy
+// (0 = unknown), and starts the background accept loop. The control
+// connection is NOT closed here — the caller keeps it open until the
+// broker is gone, so the broker never sees a premature "host gone".
 // The returned error is non-nil only in sessionCheckRequired mode when
-// the check cannot be enabled; the listener is then nil and the session
-// must be aborted (the caller closes the control connection, which makes
-// the broker kill its wrapped command).
+// the check cannot be enabled; the session must then be aborted.
 func receiveListener(ctrl net.Conn, pol *policy, clients *clientSet) (net.Listener, <-chan struct{}, error) {
 	buf := make([]byte, 4096)
 	oob := make([]byte, 4096)
@@ -1855,34 +1629,13 @@ func sessionCheckActive(pol *policy) bool {
 	return pol.brokerSession > 0 && pol.sessionPrivate
 }
 
-// sessionIsPrivate reports whether the broker's session is a closed set:
-// it can hold only the broker and its fork-inherited descendants — the
-// processes of this exec — and no process from another session (another
-// exec, the container's init tree). Both ids are in the namespace of the
-// /proc flue reads.
-//
-// Membership is inherited by fork only: a process enters a session as its
-// leader (setsid always creates a new one) or by forking from a member.
-// So the session is a closed set exactly when its leader is the broker —
-// every member then forks from the broker — or when the leader has
-// exited: a per-exec helper that led the session and then died leaves the
-// broker as the sole surviving lineage. It is not a closed set when a
-// foreign, live process leads it — the container's init session, where
-// older runtimes place an exec — because that process and the exec's
-// siblings all share the session and look identical to a session-based
-// check.
-//
-// The previous test ("no live member other than the broker") is a proxy
-// that misfires for a private session: an exec that created its own
-// session is led by the broker, but the broker forks its wrapped command
-// almost immediately after handing the listener to the host, and the host
-// scan — which walks the whole /proc tree — routinely lands after that
-// fork. The wrapped command is a legitimate descendant, yet the proxy
-// read it as a foreign member and reported the session shared, so a
-// required-mode interactive enter aborted every time the fork won the
-// race (which on a busy host, it does). Deciding privacy from the session
-// leader instead is immune to that race, and reads one /proc entry rather
-// than the whole tree.
+// sessionIsPrivate reports whether the broker's session is a closed set
+// (only the broker and its fork-inherited descendants): closed exactly
+// when the session's leader is the broker or has exited; a live foreign
+// leader (the container's init session) means shared. Deciding from the
+// leader — one /proc read — avoids the race a whole-tree scan has with
+// the broker's fork of its wrapped command, which a scan lands after and
+// mistakes for a foreign member.
 func sessionIsPrivate(brokerPID, session int) (bool, error) {
 	if brokerPID <= 0 || session <= 0 {
 		return false, nil
@@ -1931,29 +1684,14 @@ func sessionCheckOffReason(pol *policy) string {
 }
 
 // peerSessionID returns the session id of the peer of a connected Unix
-// socket. getsockopt(SO_PEERCRED) yields the peer's pid in flue's pid
-// namespace — the kernel records the connecting task at connect time,
-// so it works on accepted connections without SO_PASSCRED — and the
-// session is read from /proc (sessionIDOfPID).
-//
-// The pid is only as trustworthy as the window between connect and the
-// /proc read: if the peer exits and its pid is reused before the read,
-// the stat line describes a different process. SO_PEERPIDFD (Linux
-// 6.5+) hands out a pidfd for the peer as recorded at connect time:
-// the kernel keeps a reference to the original task, not a pid number,
-// so a reused pid cannot be confused with it. After the read, the
-// pidfd is checked for liveness (pidfd_send_signal(pidfd, 0): 0 or
-// EPERM means alive, ESRCH means gone). The read-then-check order is
-// what makes it sound: if the pidfd is alive at check time, the
-// original peer was alive across the whole read window, so the session
-// read is the client's; a peer that is gone (or whose session could
-// not be read) is an error, not a guess, and the caller fails closed.
-// If the getsockopt itself fails with ENOPROTOOPT the kernel predates
-// the option and the check is skipped: the window is tiny, and an
-// attacker cannot easily arrange for a reused pid to land in the
-// user's session. Any other getsockopt failure (the peer's task is
-// already gone, or none was recorded) means the read cannot be
-// verified: refuse.
+// socket: getsockopt(SO_PEERCRED) yields the peer's pid (recorded at
+// connect time) and the session is read from /proc (sessionIDOfPID).
+// Between connect and that read the peer may exit and its pid be reused,
+// so SO_PEERPIDFD (Linux 6.5+) is checked for liveness after the read —
+// the pidfd references the original task, so the read is verified against
+// it. A gone or unreadable peer is an error (the caller fails closed);
+// ENOPROTOOPT (kernel predates the option) skips the liveness check, and
+// any other getsockopt failure refuses the connection.
 func peerSessionID(c net.Conn) (int, error) {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {

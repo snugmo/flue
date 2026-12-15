@@ -3,7 +3,7 @@
 `cmd/flue-broker` — the container-side half of the bridge. Deliberately
 thin: after handing the listener to the host it performs no protocol
 parsing, no key filtering, and never reads from or writes to client
-connections. The file header in `main.go` is the authoritative overview.
+connections. This doc is the authoritative overview.
 
 ## Modes
 
