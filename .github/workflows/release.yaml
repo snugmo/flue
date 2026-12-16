@@ -288,6 +288,13 @@ jobs:
       # fields vary across buildx versions). The per-arch tags stay
       # published alongside the list: they are the imagetools sources
       # and let consumers pull one arch directly.
+      # The per-arch tags resolve to the single-platform images that
+      # go INTO the list, but build-push-action's `digest` output is
+      # the pushed *attestation* manifest list (the build attaches
+      # provenance), not the plain image digest — the SBOM attestations
+      # must bind to the image digests themselves. Resolve each arch's
+      # child digest from the assembled list (the source of truth for
+      # what consumers pull) and use those everywhere downstream.
       - name: Assemble the multi-arch manifest list
         id: list
         run: |
@@ -296,12 +303,21 @@ jobs:
           docker buildx imagetools create \
             -t "${IMAGE}:${tag}" -t "${IMAGE}:latest" \
             "${IMAGE}:${tag}-amd64" "${IMAGE}:${tag}-arm64"
+          index_json="$(docker buildx imagetools inspect --raw "${IMAGE}:${tag}")"
           digest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" | awk '/^Digest:/{print $2}')"
           if [[ -z "$digest" || "$digest" == "null" ]]; then
             echo "ERROR: could not resolve the manifest-list digest for ${IMAGE}:${tag}" >&2
             exit 1
           fi
           echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+          for arch in amd64 arm64; do
+            child="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<<"$index_json")"
+            if [[ -z "$child" || "$child" == "null" ]]; then
+              echo "ERROR: no linux/${arch} child in the assembled list" >&2
+              exit 1
+            fi
+            echo "${arch}_digest=${child}" >> "${GITHUB_OUTPUT}"
+          done
       # One SLSA build-provenance attestation per per-arch image (the
       # GHA-workflow build type: source = this repo at the pushed
       # commit, builder = this workflow): stored in GitHub's
@@ -315,14 +331,14 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build-amd64.outputs.digest }}
+          subject-digest: ${{ steps.list.outputs.amd64_digest }}
           push-to-registry: true
           create-storage-record: true
       - name: Attest the arm64 image (SLSA provenance)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build-arm64.outputs.digest }}
+          subject-digest: ${{ steps.list.outputs.arm64_digest }}
           push-to-registry: true
           create-storage-record: true
       # The umbrella digest (the manifest list the release tag and
@@ -353,7 +369,7 @@ jobs:
       # own platform and refuses an arm64-only manifest on an amd64
       # runner; the local copy it then scans is the same digest.
       - name: Pull the arm64 image locally
-        run: docker pull --platform linux/arm64 "${IMAGE}@${{ steps.build-arm64.outputs.digest }}"
+        run: docker pull --platform linux/arm64 "${IMAGE}@${{ steps.list.outputs.arm64_digest }}"
       # upload-release-assets stays false: this workflow runs on a tag
       # push before the release job creates the GitHub Release, and the
       # action's auto-attach (it downloads its own workflow artifact by
@@ -363,7 +379,7 @@ jobs:
       - name: Generate the SBOM (syft, amd64 image)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ${{ env.IMAGE }}@${{ steps.build-amd64.outputs.digest }}
+          image: ${{ env.IMAGE }}@${{ steps.list.outputs.amd64_digest }}
           format: cyclonedx-json
           artifact-name: flue-amd64.cdx.json
           output-file: flue-amd64.cdx.json
@@ -371,7 +387,7 @@ jobs:
       - name: Generate the SBOM (syft, arm64 image)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          image: ${{ env.IMAGE }}@${{ steps.build-arm64.outputs.digest }}
+          image: ${{ env.IMAGE }}@${{ steps.list.outputs.arm64_digest }}
           format: cyclonedx-json
           artifact-name: flue-arm64.cdx.json
           output-file: flue-arm64.cdx.json
@@ -386,14 +402,14 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build-amd64.outputs.digest }}
+          subject-digest: ${{ steps.list.outputs.amd64_digest }}
           sbom-path: ${{ github.workspace }}/flue-amd64.cdx.json
           push-to-registry: true
       - name: Attest the arm64 image SBOM
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ env.IMAGE }}
-          subject-digest: ${{ steps.build-arm64.outputs.digest }}
+          subject-digest: ${{ steps.list.outputs.arm64_digest }}
           sbom-path: ${{ github.workspace }}/flue-arm64.cdx.json
           push-to-registry: true
       - name: Sign the image (Sigstore keyless)
