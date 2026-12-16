@@ -709,6 +709,8 @@ jobs:
             verify "${IMAGE}@${child}"
           done
       - name: Verify the image SLSA provenance attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # gh attestation verifies the attestation's signature against
@@ -721,6 +723,8 @@ jobs:
             --signer-workflow "${{ github.repository }}/.github/workflows/release.yaml" \
             --predicate-type "https://slsa.dev/provenance/v1"
       - name: Verify the image SBOM attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           # The CycloneDX SBOM predicate type actions/attest emits is
