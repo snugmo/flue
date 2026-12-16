@@ -354,6 +354,12 @@ jobs:
       # runner; the local copy it then scans is the same digest.
       - name: Pull the arm64 image locally
         run: docker pull --platform linux/arm64 "${IMAGE}@${{ steps.build-arm64.outputs.digest }}"
+      # upload-release-assets stays false: this workflow runs on a tag
+      # push before the release job creates the GitHub Release, and the
+      # action's auto-attach (it downloads its own workflow artifact by
+      # name) races the artifact API and fails the step. The release
+      # job uploads its own assets instead; these SBOMs feed the
+      # attestations and the workflow artifacts below.
       - name: Generate the SBOM (syft, amd64 image)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -361,6 +367,7 @@ jobs:
           format: cyclonedx-json
           artifact-name: flue-amd64.cdx.json
           output-file: flue-amd64.cdx.json
+          upload-release-assets: false
       - name: Generate the SBOM (syft, arm64 image)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -368,6 +375,7 @@ jobs:
           format: cyclonedx-json
           artifact-name: flue-arm64.cdx.json
           output-file: flue-arm64.cdx.json
+          upload-release-assets: false
       # One SBOM attestation per per-arch image: the in-toto SBOM
       # predicate binds the image's digest to its CycloneDX component
       # list (gh attestation verify <image> --sbom shows it; also
