@@ -729,10 +729,22 @@ jobs:
           set -euo pipefail
           # The CycloneDX SBOM predicate type actions/attest emits is
           # https://cyclonedx.org/bom (see actions/attest src/sbom.ts).
-          gh attestation verify "oci://${{ steps.digest.outputs.ref }}" \
-            --repo "${{ github.repository }}" \
-            --signer-workflow "${{ github.repository }}/.github/workflows/release.yaml" \
-            --predicate-type "https://cyclonedx.org/bom"
+          # The SBOMs are attested against the per-arch child digests
+          # (their subject-digest), not the manifest list — only the
+          # provenance predicate covers the list — so resolve the
+          # children from the published index and verify each one.
+          index_json="$(docker buildx imagetools inspect --raw "${{ steps.digest.outputs.ref }}")"
+          for arch in amd64 arm64; do
+            child="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<<"$index_json")"
+            if [[ -z "$child" || "$child" == "null" ]]; then
+              echo "ERROR: no linux/${arch} child manifest under ${{ steps.digest.outputs.ref }}" >&2
+              exit 1
+            fi
+            gh attestation verify "oci://${IMAGE}@${child}" \
+              --repo "${{ github.repository }}" \
+              --signer-workflow "${{ github.repository }}/.github/workflows/release.yaml" \
+              --predicate-type "https://cyclonedx.org/bom"
+          done
       - name: Download the release assets
         env:
           GH_TOKEN: ${{ github.token }}
