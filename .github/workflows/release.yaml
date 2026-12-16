@@ -341,13 +341,19 @@ jobs:
           subject-digest: ${{ steps.list.outputs.digest }}
           push-to-registry: true
           create-storage-record: true
-      # A CycloneDX SBOM of each per-arch image, scanned straight from
-      # the pushed manifest by digest: the SBOM lists the components
-      # (the base layers and every package inside the image) and is the
+      # A CycloneDX SBOM of each per-arch image, scanned from the
+      # pushed manifest by digest: the SBOM lists the components (the
+      # base layers and every package inside the image) and is the
       # subject of the SBOM attestations below. One SBOM per arch —
       # each image is FROM scratch with the same go-built /flue, but
       # the per-arch child digests differ, so the SBOM is per arch to
       # bind to that digest.
+      # The arm64 child is pulled into the runner's docker daemon
+      # first: syft's registry source resolves against the runner's
+      # own platform and refuses an arm64-only manifest on an amd64
+      # runner; the local copy it then scans is the same digest.
+      - name: Pull the arm64 image locally
+        run: docker pull --platform linux/arm64 "${IMAGE}@${{ steps.build-arm64.outputs.digest }}"
       - name: Generate the SBOM (syft, amd64 image)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
