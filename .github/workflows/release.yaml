@@ -680,13 +680,26 @@ jobs:
       - name: Verify the image signature (cosign, keyless)
         run: |
           set -euo pipefail
-          # --recursive checks the manifest-list digest AND each
-          # per-platform child manifest against the workflow identity.
-          cosign verify \
-            --certificate-identity "${CERT_IDENTITY}" \
-            --certificate-oidc-issuer "${CERT_OIDC_ISSUER}" \
-            --recursive \
-            "${{ steps.digest.outputs.ref }}"
+          # cosign v3 has no `verify --recursive` (sign kept it). Verify
+          # the list digest, then each per-platform child digest — the
+          # same coverage --recursive gave — resolving the children from
+          # the published index.
+          verify() {
+            cosign verify \
+              --certificate-identity "${CERT_IDENTITY}" \
+              --certificate-oidc-issuer "${CERT_OIDC_ISSUER}" \
+              "$1"
+          }
+          verify "${{ steps.digest.outputs.ref }}"
+          index_json="$(docker buildx imagetools inspect --raw "${{ steps.digest.outputs.ref }}")"
+          for arch in amd64 arm64; do
+            child="$(jq -r --arg a "$arch" '.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest' <<<"$index_json")"
+            if [[ -z "$child" || "$child" == "null" ]]; then
+              echo "ERROR: no linux/${arch} child manifest under ${{ steps.digest.outputs.ref }}" >&2
+              exit 1
+            fi
+            verify "${IMAGE}@${child}"
+          done
       - name: Verify the image SLSA provenance attestation
         run: |
           set -euo pipefail
